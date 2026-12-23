@@ -14,58 +14,13 @@
 
 #include <Eigen/Dense>
 
+#include "EnergyScorer.hpp"
 #include "PNI_Calculate.hpp"
+#include "Structure.hpp"
 
 using namespace std;
 using namespace Eigen;
 namespace fs = std::filesystem;
-
-struct Atom {
-    string atomType;
-    string atomName;
-    string resName;
-    char chainID;
-    int resID;
-    double x, y, z;
-};
-
-using Residue = vector<Atom>;
-using Chain = map<int, Residue>;      // Residue ID -> Residue
-using Structure = map<char, Chain>;   // Chain ID -> Chain
-
-double GetVdwRadius(const string& atomName) {
-    if (atomName.empty()) {
-        return 1.70;
-    }
-    char elem = static_cast<char>(toupper(static_cast<unsigned char>(atomName[0])));
-    if (isdigit(static_cast<unsigned char>(elem)) && atomName.size() > 1) {
-        elem = static_cast<char>(toupper(static_cast<unsigned char>(atomName[1])));
-    }
-    switch (elem) {
-        case 'C': return 1.70;
-        case 'N': return 1.55;
-        case 'O': return 1.52;
-        case 'P': return 1.80;
-        case 'S': return 1.80;
-        case 'F': return 1.47;
-        case 'H': return 1.20;
-        default:  return 1.70;
-    }
-}
-
-bool IsHydrogen(const string& atomName) {
-    if (atomName.empty()) {
-        return false;
-    }
-    if (atomName[0] == 'H') {
-        return true;
-    }
-    return isdigit(static_cast<unsigned char>(atomName[0])) && atomName.size() > 1 && atomName[1] == 'H';
-}
-
-string FormatAtomLabel(const Atom& atom) {
-    return atom.resName + ":" + string(1, atom.chainID) + ":" + to_string(atom.resID) + ":" + atom.atomName;
-}
 
 vector<Clash> DetectStericClashes(const Structure& structure,
                                   const set<pair<char, int>>& mutatedResidues,
@@ -85,7 +40,7 @@ vector<Clash> DetectStericClashes(const Structure& structure,
             if (IsHydrogen(mAtom.atomName) || backboneAtoms.count(mAtom.atomName)) {
                 continue;
             }
-            const double r1 = GetVdwRadius(mAtom.atomName);
+            const double r1 = GetVdwRadius(mAtom);
 
             for (const auto& [oChain, chain] : structure) {
                 for (const auto& [oResID, oRes] : chain) {
@@ -93,17 +48,17 @@ vector<Clash> DetectStericClashes(const Structure& structure,
                         continue;
                     }
                     for (const auto& oAtom : oRes) {
-                        if (IsHydrogen(oAtom.atomName) || oAtom.resName == "HOH") {
+                        if (IsHydrogen(oAtom.atomName) || IsWaterRes(oAtom.resName)) {
                             continue;
                         }
                         const double dx = mAtom.x - oAtom.x;
                         const double dy = mAtom.y - oAtom.y;
                         const double dz = mAtom.z - oAtom.z;
                         const double distSq = dx * dx + dy * dy + dz * dz;
-                        if (distSq > 16.0) {
+                        if (distSq > 20.0) {
                             continue;
                         }
-                        const double vdwSum = r1 + GetVdwRadius(oAtom.atomName);
+                        const double vdwSum = r1 + GetVdwRadius(oAtom);
                         const double dist = sqrt(distSq);
                         if (dist < clashFactor * vdwSum) {
                             clashes.push_back({FormatAtomLabel(mAtom), FormatAtomLabel(oAtom), dist, vdwSum});
@@ -118,48 +73,6 @@ vector<Clash> DetectStericClashes(const Structure& structure,
         return a.distance < b.distance;
     });
     return clashes;
-}
-
-string trim(const string& str) {
-    size_t first = str.find_first_not_of(" \t\r\n");
-    size_t last = str.find_last_not_of(" \t\r\n");
-    if (first == string::npos || last == string::npos) {
-        return "";
-    }
-    return str.substr(first, last - first + 1);
-}
-
-Structure ParsePDB(const string& filename) {
-    Structure structure;
-    ifstream file(filename);
-    if (!file) {
-        cerr << "Error: Failed to open PDB file: " << filename << endl;
-        return structure;
-    }
-
-    string line;
-    while (getline(file, line)) {
-        if (line.size() < 54) {
-            continue;
-        }
-        if (line.compare(0, 4, "ATOM") == 0 || line.compare(0, 6, "HETATM") == 0) {
-            try {
-                Atom atom;
-                atom.atomType = trim(line.substr(0, 6));
-                atom.atomName = trim(line.substr(12, 4));
-                atom.resName = trim(line.substr(17, 3));
-                atom.chainID = line[21];
-                atom.resID = stoi(line.substr(22, 4));
-                atom.x = stod(line.substr(30, 8));
-                atom.y = stod(line.substr(38, 8));
-                atom.z = stod(line.substr(46, 8));
-                structure[atom.chainID][atom.resID].push_back(atom);
-            } catch (const exception&) {
-                continue;
-            }
-        }
-    }
-    return structure;
 }
 
 map<string, Residue> baseResDB;
@@ -206,6 +119,7 @@ bool LoadBaseResidue(const fs::path& dataPath) {
         istringstream line_ss(line);
         Atom atomParam{};
         if (line_ss >> atomParam.atomName >> atomParam.resName >> atomParam.x >> atomParam.y >> atomParam.z) {
+            atomParam.element = InferElement("", atomParam.atomName, atomParam.resName, "ATOM");
             baseResDB[atomParam.resName].push_back(atomParam);
         } else {
             cerr << "Invalid line in " << dataPath.filename() << ": " << lineCount << "." << endl;
@@ -220,12 +134,14 @@ bool LoadBaseResidue(const fs::path& dataPath) {
     return true;
 }
 
-void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin, int resID_end, const string& seq) {
-    string fullSeq;
-    fullSeq.reserve(seq.size());
-    for (char c : seq) {
-        fullSeq += static_cast<char>(toupper(static_cast<unsigned char>(c)));
-    }
+void HelixFromTmpl(Structure& structure,
+                   const string& chainID,
+                   int resID_begin,
+                   int resID_end,
+                   const string& seq,
+                   const string& hetAlignSugar = "",
+                   const string& hetAlignBase = "") {
+    string fullSeq = ToUpperAscii(seq);
 
     if (chainID.empty() || structure.find(chainID[0]) == structure.end()) {
         cerr << "Error: Chain '" << chainID << "' not found in structure." << endl;
@@ -267,7 +183,7 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
         }
         const Residue& baseTmpl = tmplIt->second;
 
-        // Preserve sugar-phosphate backbone atoms
+        // Preserve sugar-phosphate backbone atoms (keep origSerial so CONECT to neighbors remains intact).
         Residue newResidue;
         string newResName = isDNA ? ("D" + targetBase) : targetBase;
 
@@ -276,11 +192,12 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
                 Atom copiedAtom = atom;
                 copiedAtom.resName = newResName;
                 copiedAtom.atomType = "ATOM";
+                copiedAtom.element = InferElement(copiedAtom.element, copiedAtom.atomName, newResName, "ATOM");
                 newResidue.push_back(copiedAtom);
             }
         }
 
-        // Compute original base plane normal vector n1
+        // Compute original base plane normal vector n1.
         vector<Atom> origBaseAtoms;
         bool isOrigPurine = (residue[0].resName == "DA" || residue[0].resName == "DG" ||
                              residue[0].resName == "A" || residue[0].resName == "G");
@@ -308,7 +225,7 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
                     origBaseAtoms[2].z - origBaseAtoms[0].z);
         Vector3d n1 = v1.cross(v2).normalized();
 
-        // Compute template base plane normal vector n2 and rotation R1 aligning n2 -> n1
+        // Compute template base plane normal vector n2 and rotation R1 aligning n2 -> n1.
         vector<Atom> newBaseAtoms;
         bool isTmplPurine = (baseTmpl[0].resName == "A" || baseTmpl[0].resName == "G");
         vector<string> newBaseAtomNames = isTmplPurine
@@ -336,7 +253,7 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
         Vector3d n2 = nv1.cross(nv2).normalized();
         Matrix3d R1 = Quaterniond::FromTwoVectors(n2, n1).toRotationMatrix();
 
-        // Check for non-standard HETATM residue; prompt for glycosidic bond atoms if needed
+        // Check for non-standard HETATM residue; use --het-align or prompt interactively.
         bool isHet = false;
         for (const Atom& atom : residue) {
             if (atom.atomType == "HETATM") {
@@ -348,12 +265,19 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
         string atom1 = "C1'";
         string atom2 = isOrigPurine ? "N9" : "N1";
         if (isHet) {
-            cout << "Residue " << chainID << resID
-                 << " is HETATM. Enter two atom names for glycosidic bond alignment:" << endl;
-            cout << "First atom (on sugar): ";
-            cin >> atom1;
-            cout << "Second atom (on base): ";
-            cin >> atom2;
+            if (!hetAlignSugar.empty() && !hetAlignBase.empty()) {
+                atom1 = hetAlignSugar;
+                atom2 = hetAlignBase;
+                cout << "Residue " << chainID << resID
+                     << " is HETATM; using --het-align " << atom1 << ":" << atom2 << "." << endl;
+            } else {
+                cout << "Residue " << chainID << resID
+                     << " is HETATM. Enter two atom names for glycosidic bond alignment:" << endl;
+                cout << "First atom (on sugar): ";
+                cin >> atom1;
+                cout << "Second atom (on base): ";
+                cin >> atom2;
+            }
         }
 
         Atom* origC1 = nullptr;
@@ -379,7 +303,7 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
         Vector3d oldC1(origC1->x, origC1->y, origC1->z);
         Vector3d oldGlycosidicAtom(origGlycosidicAtom->x, origGlycosidicAtom->y, origGlycosidicAtom->z);
 
-        // Locate template glycosidic bond atoms
+        // Locate template glycosidic bond atoms.
         string glycosidicAtomTmpl = isTmplPurine ? "N9" : "N1";
         bool foundTmplC1 = false;
         bool foundTmplGly = false;
@@ -399,7 +323,7 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
             continue;
         }
 
-        // Compute in-plane rotation R2 to align glycosidic bond vectors
+        // Compute in-plane rotation R2 to align glycosidic bond vectors.
         Vector3d oldGlycosidicVector = (oldGlycosidicAtom - oldC1).normalized();
         Vector3d newGlycosidicVector = (newGlycosidicAtom - newC1).normalized();
         Vector3d newGlyVecRotated = R1 * newGlycosidicVector;
@@ -415,7 +339,7 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
         double angle2 = atan2(sin_theta, cos_theta);
         Matrix3d R2 = AngleAxisd(angle2, n1).toRotationMatrix();
 
-        // Combine rotation and translation
+        // Combine rotation and translation.
         Matrix3d R = R2 * R1;
         Vector3d translation = oldC1 - R * newC1;
 
@@ -427,6 +351,8 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
             Vector3d coord(atom.x, atom.y, atom.z);
             Vector3d newCoord = R * coord + translation;
             newAtom.atomType = "ATOM";
+            newAtom.origSerial = 0; // Replaced base atom has no original CONECT entry
+            newAtom.element = InferElement("", newAtom.atomName, newResName, "ATOM");
             newAtom.x = newCoord.x();
             newAtom.y = newCoord.y();
             newAtom.z = newCoord.z();
@@ -442,39 +368,11 @@ void HelixFromTmpl(Structure& structure, const string& chainID, int resID_begin,
     }
 }
 
-void WritePDB(const Structure& structure, ostream& out) {
-    int count = 0;
-    for (const auto& chainPair : structure) {
-        for (const auto& resPair : chainPair.second) {
-            for (const auto& atom : resPair.second) {
-                string element = atom.atomName.empty() ? " " : atom.atomName.substr(0, 1);
-                out << setw(6) << left << atom.atomType
-                    << right << setw(5) << ++count << " "
-                    << left << setw(4) << atom.atomName << right << " "
-                    << setw(3) << atom.resName
-                    << " " << atom.chainID
-                    << setw(4) << atom.resID << "    "
-                    << fixed << setprecision(3)
-                    << setw(8) << atom.x
-                    << setw(8) << atom.y
-                    << setw(8) << atom.z
-                    << "  1.00  0.00           "
-                    << setw(1) << element << "  \n";
-            }
-        }
-        out << "TER\n";
-    }
-    out << "END\n";
-}
-
 bool HasHETATM(const Structure& structure) {
-    const set<string> standardBases = {
-        "A", "U", "G", "C", "DA", "DT", "DG", "DC"
-    };
     for (const auto& [chainID, chain] : structure) {
         bool isNucleicAcid = false;
         for (const auto& [resID, residue] : chain) {
-            if (!residue.empty() && standardBases.count(residue[0].resName)) {
+            if (!residue.empty() && IsStandardNucleicRes(residue[0].resName)) {
                 isNucleicAcid = true;
                 break;
             }
@@ -483,7 +381,8 @@ bool HasHETATM(const Structure& structure) {
             continue;
         }
         for (const auto& [resID, residue] : chain) {
-            if (!residue.empty() && residue[0].atomType == "HETATM") {
+            if (!residue.empty() && !IsWaterRes(residue[0].resName) &&
+                residue[0].atomType == "HETATM") {
                 return true;
             }
         }
@@ -505,17 +404,29 @@ char GetAvailableChainID(const Structure& structure) {
     return 'X';
 }
 
-string CreatePLIPPDB(const Structure& structure, char newChain, const string& filename) {
-    const set<string> standardBases = {
-        "A", "U", "G", "C", "DA", "DT", "DG", "DC"
-    };
-
+string CreatePLIPPDB(const Structure& structure,
+                     const ConectMap& origConect,
+                     char newChain,
+                     const string& filename) {
     Structure modified = structure;
+    ConectMap augConect = origConect;
+
+    int maxSerial = 0;
+    for (const auto& [chainID, chain] : structure) {
+        for (const auto& [resID, residue] : chain) {
+            for (const auto& atom : residue) {
+                if (atom.origSerial > maxSerial) {
+                    maxSerial = atom.origSerial;
+                }
+            }
+        }
+    }
+    int nextSerial = maxSerial + 1;
 
     for (const auto& [chainID, chain] : structure) {
         bool isNucleicAcid = false;
         for (const auto& [resID, residue] : chain) {
-            if (!residue.empty() && standardBases.count(residue[0].resName)) {
+            if (!residue.empty() && IsStandardNucleicRes(residue[0].resName)) {
                 isNucleicAcid = true;
                 break;
             }
@@ -525,12 +436,34 @@ string CreatePLIPPDB(const Structure& structure, char newChain, const string& fi
         }
 
         for (const auto& [resID, residue] : chain) {
-            if (!residue.empty() && residue[0].atomType == "HETATM") {
-                for (const auto& atom : residue) {
-                    Atom newAtom = atom;
-                    newAtom.chainID = newChain;
-                    newAtom.resID = atom.resID;
-                    modified[newChain][atom.resID].push_back(newAtom);
+            if (residue.empty() || IsWaterRes(residue[0].resName) ||
+                residue[0].atomType != "HETATM") {
+                continue;
+            }
+            // Remap internal CONECT bonds onto the duplicated HETATM residue so OpenBabel
+            // perceives ring aromaticity and bond orders on the standalone PLIP ligand chain.
+            map<int, int> cloneSerialMap;
+            for (const auto& atom : residue) {
+                Atom newAtom = atom;
+                newAtom.chainID = newChain;
+                newAtom.resID = atom.resID;
+                if (atom.origSerial > 0) {
+                    int clonedId = nextSerial++;
+                    cloneSerialMap[atom.origSerial] = clonedId;
+                    newAtom.origSerial = clonedId;
+                }
+                modified[newChain][atom.resID].push_back(newAtom);
+            }
+            for (const auto& [origSrc, clonedSrc] : cloneSerialMap) {
+                auto it = origConect.find(origSrc);
+                if (it == origConect.end()) {
+                    continue;
+                }
+                for (int origDst : it->second) {
+                    auto dstIt = cloneSerialMap.find(origDst);
+                    if (dstIt != cloneSerialMap.end()) {
+                        augConect[clonedSrc].push_back(dstIt->second);
+                    }
                 }
             }
         }
@@ -540,20 +473,92 @@ string CreatePLIPPDB(const Structure& structure, char newChain, const string& fi
     if (!out) {
         return "";
     }
-    WritePDB(modified, out);
+    WritePDB(modified, out, &augConect);
     return filename;
 }
 
+void PrintUsage(const char* prog) {
+    cerr << "Usage: " << prog << " <pdb_file> (<chainID> <resID_begin> <resID_end> <sequence>) ... [options]\n"
+         << "Options:\n"
+         << "  --params <file>                Load custom FF parameters for non-standard residues\n"
+         << "  --cutoff <float>               Non-bonded interaction cutoff in Angstrom (default: 10.0)\n"
+         << "  --het-align <sugar>:<base>     Non-interactive glycosidic bond atoms for HETATM replacement\n"
+         << "  --no-plip                      Skip external PLIP analysis\n"
+         << "  --no-energy                    Skip interface energy evaluation\n"
+         << "Example 1: " << prog << " examples/1emh.pdb B 2 6 ACGAT\n"
+         << "Example 2: " << prog << " examples/1emh.pdb B 5 5 A --het-align \"C1':C5\" --params data/nonstandard_example.dat\n"
+         << "Example 3: " << prog << " template.pdb A 1 8 ACGTACGT B 10 12 CGT" << endl;
+}
+
 int main(int argc, char** argv) {
-    if (argc < 6 || ((argc - 2) % 4 != 0)) {
-        cerr << "Usage: " << argv[0] << " <pdb_file> (<chainID> <resID_begin> <resID_end> <sequence>) ...\n";
-        cerr << "Example 1: " << argv[0] << " examples/1emh.pdb B 2 6 ACGAT\n";
-        cerr << "Example 2: " << argv[0] << " template.pdb A 1 8 ACGTACGT B 10 12 CGT" << endl;
+    if (argc < 2) {
+        PrintUsage(argv[0]);
         return 1;
     }
 
-    fs::path inputPath = argv[1];
-    Structure structure = ParsePDB(inputPath.string());
+    vector<string> positional;
+    NucEnergy::EnergyConfig energyConfig;
+    string hetAlignSugar;
+    string hetAlignBase;
+    bool runPlipFlag = true;
+    bool runEnergyFlag = true;
+
+    for (int i = 1; i < argc; ++i) {
+        string arg = argv[i];
+        if (arg == "-h" || arg == "--help") {
+            PrintUsage(argv[0]);
+            return 0;
+        } else if (arg == "--params") {
+            if (i + 1 >= argc) {
+                cerr << "Error: --params requires a file path." << endl;
+                return 1;
+            }
+            energyConfig.customParamsPath = argv[++i];
+        } else if (arg == "--cutoff") {
+            if (i + 1 >= argc) {
+                cerr << "Error: --cutoff requires a numeric value." << endl;
+                return 1;
+            }
+            try {
+                energyConfig.cutoff = stod(argv[++i]);
+                if (energyConfig.cutoff <= 2.0) {
+                    cerr << "Error: --cutoff must be > 2.0 A." << endl;
+                    return 1;
+                }
+            } catch (const exception&) {
+                cerr << "Error: invalid numeric value for --cutoff." << endl;
+                return 1;
+            }
+        } else if (arg == "--het-align") {
+            if (i + 1 >= argc) {
+                cerr << "Error: --het-align requires <sugarAtom>:<baseAtom>." << endl;
+                return 1;
+            }
+            string spec = argv[++i];
+            size_t colon = spec.find(':');
+            if (colon == string::npos || colon == 0 || colon + 1 >= spec.size()) {
+                cerr << "Error: --het-align must use format <sugarAtom>:<baseAtom> (e.g. C1':C5)." << endl;
+                return 1;
+            }
+            hetAlignSugar = trim(spec.substr(0, colon));
+            hetAlignBase = trim(spec.substr(colon + 1));
+        } else if (arg == "--no-plip") {
+            runPlipFlag = false;
+        } else if (arg == "--no-energy") {
+            runEnergyFlag = false;
+        } else {
+            positional.push_back(arg);
+        }
+    }
+
+    if (positional.size() < 5 || ((positional.size() - 1) % 4 != 0)) {
+        PrintUsage(argv[0]);
+        return 1;
+    }
+
+    fs::path inputPath = positional[0];
+    ConectMap origConect;
+    Structure structure = ParsePDB(inputPath.string(), &origConect);
     Structure originalStructure = structure;
 
     if (structure.empty()) {
@@ -569,11 +574,11 @@ int main(int argc, char** argv) {
 
     string suffix;
     set<pair<char, int>> mutatedResidues;
-    for (int i = 2; i < argc; i += 4) {
-        string chainID = argv[i];
-        int resID_begin = stoi(argv[i + 1]);
-        int resID_end = stoi(argv[i + 2]);
-        string seq = argv[i + 3];
+    for (size_t i = 1; i < positional.size(); i += 4) {
+        string chainID = positional[i];
+        int resID_begin = stoi(positional[i + 1]);
+        int resID_end = stoi(positional[i + 2]);
+        string seq = positional[i + 3];
 
         if (chainID.size() != 1) {
             cerr << "Error: Invalid chain ID '" << chainID << "' (must be a single character)." << endl;
@@ -585,7 +590,7 @@ int main(int argc, char** argv) {
         }
 
         suffix += "_" + chainID + "_" + to_string(resID_begin) + "_" + to_string(resID_end) + "_" + seq;
-        HelixFromTmpl(structure, chainID, resID_begin, resID_end, seq);
+        HelixFromTmpl(structure, chainID, resID_begin, resID_end, seq, hetAlignSugar, hetAlignBase);
         for (int r = resID_begin; r <= resID_end; ++r) {
             mutatedResidues.insert({chainID[0], r});
         }
@@ -597,7 +602,7 @@ int main(int argc, char** argv) {
         cerr << "Error: Failed to create output file " << outputPath << "!" << endl;
         return 1;
     }
-    WritePDB(structure, outfile);
+    WritePDB(structure, outfile, &origConect);
     outfile.close();
     cout << "Mutated PDB file generated as " << outputPath.filename() << "." << endl;
 
@@ -614,47 +619,68 @@ int main(int argc, char** argv) {
         }
     }
 
+    NucEnergy::EnergyReport energyReport;
+    const NucEnergy::EnergyReport* energyReportPtr = nullptr;
+    if (runEnergyFlag) {
+        energyReport = NucEnergy::EvaluateInterfaceEnergy(
+            originalStructure, structure, mutatedResidues, energyConfig);
+        NucEnergy::PrintEnergySummary(energyReport);
+        energyReportPtr = &energyReport;
+    }
+
     string outdir = outputPath.string() + "_outputFolder";
+    error_code ec;
+    fs::create_directories(outdir, ec);
+
     bool origHasHet = HasHETATM(originalStructure);
     bool mutHasHet = HasHETATM(structure);
     char copiedChain = (origHasHet || mutHasHet) ? GetAvailableChainID(structure) : '\0';
 
-    bool plipOrigOk = false;
-    if (origHasHet) {
-        string tempPDB = CreatePLIPPDB(originalStructure, copiedChain, inputPath.string() + "_temp.pdb");
-        if (tempPDB.empty()) {
-            cerr << "Error creating temporary PDB file for PLIP." << endl;
-            return 1;
+    bool plipOk = false;
+    InteractionMap oriMap;
+    InteractionMap mutMap;
+
+    if (runPlipFlag) {
+        bool plipOrigOk = false;
+        if (origHasHet) {
+            string tempPDB = CreatePLIPPDB(originalStructure, origConect, copiedChain, inputPath.string() + "_temp.pdb");
+            if (tempPDB.empty()) {
+                cerr << "Error creating temporary PDB file for PLIP." << endl;
+                return 1;
+            }
+            plipOrigOk = runPlip(tempPDB, outdir + "/original");
+            fs::remove(tempPDB);
+        } else {
+            plipOrigOk = runPlip(inputPath.string(), outdir + "/original");
         }
-        plipOrigOk = runPlip(tempPDB, outdir + "/original");
-        fs::remove(tempPDB);
-    } else {
-        plipOrigOk = runPlip(inputPath.string(), outdir + "/original");
-    }
 
-    bool plipMutOk = false;
-    if (mutHasHet) {
-        string tempPDB = CreatePLIPPDB(structure, copiedChain, outputPath.string() + "_temp.pdb");
-        if (tempPDB.empty()) {
-            cerr << "Error creating temporary PDB file for PLIP." << endl;
-            return 1;
+        bool plipMutOk = false;
+        if (mutHasHet) {
+            string tempPDB = CreatePLIPPDB(structure, origConect, copiedChain, outputPath.string() + "_temp.pdb");
+            if (tempPDB.empty()) {
+                cerr << "Error creating temporary PDB file for PLIP." << endl;
+                return 1;
+            }
+            plipMutOk = runPlip(tempPDB, outdir + "/mutated");
+            fs::remove(tempPDB);
+        } else {
+            plipMutOk = runPlip(outputPath.string(), outdir + "/mutated");
         }
-        plipMutOk = runPlip(tempPDB, outdir + "/mutated");
-        fs::remove(tempPDB);
+
+        if (plipOrigOk && plipMutOk) {
+            oriMap = parseReport(outdir + "/original/report.xml");
+            mutMap = parseReport(outdir + "/mutated/report.xml");
+            compareInteractionsByType(oriMap, mutMap, copiedChain);
+            plipOk = true;
+        } else {
+            cerr << "Skipping interaction comparison because PLIP did not complete successfully." << endl;
+        }
     } else {
-        plipMutOk = runPlip(outputPath.string(), outdir + "/mutated");
+        cout << "[PLIP] Skipped (--no-plip)." << endl;
     }
 
-    if (!plipOrigOk || !plipMutOk) {
-        cerr << "Skipping interaction comparison because PLIP did not complete successfully." << endl;
-        return 0;
-    }
-
-    InteractionMap oriMap = parseReport(outdir + "/original/report.xml");
-    InteractionMap mutMap = parseReport(outdir + "/mutated/report.xml");
-
-    compareInteractionsByType(oriMap, mutMap, copiedChain);
-    writeInteractionsToMarkdown(oriMap, mutMap, copiedChain, outdir + "/report.md", clashes);
+    writeInteractionsToMarkdown(
+        oriMap, mutMap, copiedChain, outdir + "/report.md", clashes, energyReportPtr, plipOk);
 
     return 0;
 }

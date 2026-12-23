@@ -1,0 +1,60 @@
+# Custom force-field parameter file template for non-standard nucleotides / HETATM residues.
+# Format (whitespace-separated):
+#   ATOM <resName> <atomName> <rStar_A> <epsilon_kcal> <charge_e> <hbondRole:N|D|A|B> <charged:0|1> <dG_free> <volume_A3> <lambda_A>
+#
+# Charges below are approximate united-atom templates aligned to NucMutInt's standard OL15 scale
+# (phosphate group = -1.000 e, sugar+base = 0.000 e). For production scoring of modified bases,
+# export AM1-BCC / RESP partial charges and GAFF2 LJ terms via AmberTools Antechamber and convert
+# into this format.
+#
+# ---------------------------------------------------------------------------------------------
+# P2U: 2'-deoxy-pseudouridine-5'-monophosphate (e.g., examples/1emh.pdb chain B res 5)
+# ---------------------------------------------------------------------------------------------
+ATOM P2U  P     2.1000  0.2000   1.166  N  0  -1.00  14.7  3.5
+ATOM P2U  OP1   1.6612  0.2100  -0.776  A  1 -10.00  10.8  6.0
+ATOM P2U  OP2   1.6612  0.2100  -0.776  A  1 -10.00  10.8  6.0
+ATOM P2U  O5'   1.6837  0.1700  -0.307  A  0  -2.50  10.8  3.5
+ATOM P2U  O3'   1.6837  0.1700  -0.307  A  0  -2.50  10.8  3.5
+ATOM P2U  C5'   1.9080  0.1094   0.000  N  0   1.50  21.3  3.5
+ATOM P2U  C4'   1.9080  0.1094   0.180  N  0   1.50  21.3  3.5
+ATOM P2U  O4'   1.6837  0.1700  -0.360  A  0  -2.50  10.8  3.5
+ATOM P2U  C3'   1.9080  0.1094   0.000  N  0   1.50  21.3  3.5
+ATOM P2U  C2'   1.9080  0.1094   0.000  N  0   1.50  21.3  3.5
+ATOM P2U  C1'   1.9080  0.1094   0.180  N  0   1.50  21.3  3.5
+# Pseudouridine ring is C-glycosidic (C1'-C5 bond); N1 and N3 are both H-bond donors.
+ATOM P2U  N1    1.8240  0.1700  -0.100  D  0  -4.00  11.2  3.5
+ATOM P2U  C2    1.9080  0.0860   0.550  N  0   0.00  14.7  3.5
+ATOM P2U  O2    1.6612  0.2100  -0.550  A  0  -3.50  10.8  3.5
+ATOM P2U  N3    1.8240  0.1700  -0.100  D  0  -4.00  11.2  3.5
+ATOM P2U  C4    1.9080  0.0860   0.550  N  0   0.00  14.7  3.5
+ATOM P2U  O4    1.6612  0.2100  -0.550  A  0  -3.50  10.8  3.5
+ATOM P2U  C5    1.9080  0.0860   0.100  N  0  -0.05  18.0  3.5
+ATOM P2U  C6    1.9080  0.0860   0.100  N  0  -0.05  18.0  3.5
+
+# ---------------------------------------------------------------------------------------------
+# EDA: 1,N6-ethenoadenine (e.g., human MPG complex PDB 1F4R chain D res 7)
+# ---------------------------------------------------------------------------------------------
+ATOM EDA  P     2.1000  0.2000   1.166  N  0  -1.00  14.7  3.5
+ATOM EDA  OP1   1.6612  0.2100  -0.776  A  1 -10.00  10.8  6.0
+ATOM EDA  OP2   1.6612  0.2100  -0.776  A  1 -10.00  10.8  6.0
+ATOM EDA  O5'   1.6837  0.1700  -0.307  A  0  -2.50  10.8  3.5
+ATOM EDA  O3'   1.6837  0.1700  -0.307  A  0  -2.50  10.8  3.5
+ATOM EDA  C5'   1.9080  0.1094   0.000  N  0   1.50  21.3  3.5
+ATOM EDA  C4'   1.9080  0.1094   0.180  N  0   1.50  21.3  3.5
+ATOM EDA  O4'   1.6837  0.1700  -0.360  A  0  -2.50  10.8  3.5
+ATOM EDA  C3'   1.9080  0.1094   0.000  N  0   1.50  21.3  3.5
+ATOM EDA  C2'   1.9080  0.1094   0.000  N  0   1.50  21.3  3.5
+ATOM EDA  C1'   1.9080  0.1094   0.180  N  0   1.50  21.3  3.5
+# Etheno ring (N1-C10-C11-N6) replaces Adenine N6 amino donor with an aromatic acceptor system.
+ATOM EDA  N9    1.8240  0.1700  -0.050  N  0  -4.00  11.2  3.5
+ATOM EDA  C8    1.9080  0.0860   0.150  N  0  -0.05  18.0  3.5
+ATOM EDA  N7    1.8240  0.1700  -0.500  A  0  -4.00  11.2  3.5
+ATOM EDA  C5    1.9080  0.0860   0.050  N  0  -0.05  18.0  3.5
+ATOM EDA  C6    1.9080  0.0860   0.500  N  0  -0.05  18.0  3.5
+ATOM EDA  N6    1.8240  0.1700  -0.350  A  0  -4.00  11.2  3.5
+ATOM EDA  C11   1.9080  0.0860   0.150  N  0  -0.05  18.0  3.5
+ATOM EDA  C10   1.9080  0.0860   0.150  N  0  -0.05  18.0  3.5
+ATOM EDA  N1    1.8240  0.1700  -0.250  N  0  -4.00  11.2  3.5
+ATOM EDA  C2    1.9080  0.0860   0.250  N  0  -0.05  18.0  3.5
+ATOM EDA  N3    1.8240  0.1700  -0.550  A  0  -4.00  11.2  3.5
+ATOM EDA  C4    1.9080  0.0860   0.450  N  0  -0.05  18.0  3.5

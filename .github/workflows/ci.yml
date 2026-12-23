@@ -29,11 +29,24 @@ jobs:
           make EIGEN_INC=/usr/include/eigen3
           make clean
 
+      - name: Run united-atom net charge conservation test
+        run: |
+          g++ -std=c++17 -O2 -Isrc -I/usr/include/eigen3 tests/test_charges.cpp -o build/test_charges
+          ./build/test_charges
+
       - name: Run smoke tests on 1emh.pdb
         run: |
-          ./build/NucMutInt examples/1emh.pdb B 2 3 AC
+          ./build/NucMutInt examples/1emh.pdb B 2 3 AC --no-plip
           test -f 1emh_B_2_3_AC.pdb
-          ! grep -i "nan" 1emh_B_2_3_AC.pdb
-          ./build/NucMutInt examples/1emh.pdb B 2 3 AC C 21 22 TG
+          test -f 1emh_B_2_3_AC.pdb_outputFolder/report.md
+          ! grep -iE "nan|inf" 1emh_B_2_3_AC.pdb
+          ! grep -iE "\bnan\b|\binf\b" 1emh_B_2_3_AC.pdb_outputFolder/report.md
+          grep -q "Interface Energy Evaluation" 1emh_B_2_3_AC.pdb_outputFolder/report.md
+          ./build/NucMutInt examples/1emh.pdb B 5 5 A --het-align "C1':C5" --no-plip
+          test -f 1emh_B_5_5_A.pdb
+          grep -q "Non-Standard Residue Fallback Notice" 1emh_B_5_5_A.pdb_outputFolder/report.md
+          ./build/NucMutInt examples/1emh.pdb B 5 5 A --het-align "C1':C5" --params data/nonstandard_example.dat --no-plip
+          ! grep -q "Non-Standard Residue Fallback Notice" 1emh_B_5_5_A.pdb_outputFolder/report.md
+          ./build/NucMutInt examples/1emh.pdb B 2 3 AC C 21 22 TG --no-plip
           test -f 1emh_B_2_3_AC_C_21_22_TG.pdb
-          ./build/NucMutInt examples/1emh.pdb B 2 2 X
+          ./build/NucMutInt examples/1emh.pdb B 2 2 X --no-plip

@@ -12,6 +12,7 @@
 #include <tuple>
 #include <vector>
 
+#include "EnergyScorer.hpp"
 #include "tinyxml2.h"
 
 struct Clash {
@@ -224,7 +225,9 @@ inline void writeInteractionsToMarkdown(const InteractionMap& ori,
                                         const InteractionMap& mut,
                                         char copiedChainID,
                                         const std::string& markdownOutputPath,
-                                        const std::vector<Clash>& clashes = {}) {
+                                        const std::vector<Clash>& clashes = {},
+                                        const NucEnergy::EnergyReport* energyReport = nullptr,
+                                        bool plipAvailable = true) {
     std::ofstream markdownFile(markdownOutputPath);
     if (!markdownFile.is_open()) {
         std::cerr << "Failed to open Markdown file for writing: " << markdownOutputPath << std::endl;
@@ -232,7 +235,7 @@ inline void writeInteractionsToMarkdown(const InteractionMap& ori,
     }
 
     static const std::set<Interaction> emptySet;
-    markdownFile << "# Interaction Difference Report\n\n";
+    markdownFile << "# Interaction & Energy Difference Report\n\n";
 
     markdownFile << "## Steric Clash Check\n\n";
     if (clashes.empty()) {
@@ -248,7 +251,108 @@ inline void writeInteractionsToMarkdown(const InteractionMap& ori,
         markdownFile << "\n";
     }
 
+    if (energyReport) {
+        const double prunedPct = (energyReport->totalResiduePairs > 0)
+            ? 100.0 * static_cast<double>(energyReport->totalResiduePairs - energyReport->evaluatedResiduePairs) /
+                  static_cast<double>(energyReport->totalResiduePairs)
+            : 0.0;
+
+        markdownFile << "## Interface Energy Evaluation\n\n";
+        markdownFile << "_Model: heavy-atom united-atom scoring (kcal/mol) combining soft-core shifted AMBER LJ 12-6 (`vdW`), "
+                        "distance-dependent Coulomb electrostatics (`eps(r)=4r`), directional 12-10 D-A hydrogen bonds (`H-Bond`), "
+                        "and EEF1 Gaussian implicit desolvation (`Solv`)._\n\n";
+
+        markdownFile << std::fixed << std::setprecision(2);
+        markdownFile << "| State | vdW | Elec | H-Bond | Solv | Total |\n";
+        markdownFile << "| :--- | :---: | :---: | :---: | :---: | :---: |\n";
+        markdownFile << "| Original | " << energyReport->origTotal.vdw
+                     << " | " << energyReport->origTotal.elec
+                     << " | " << energyReport->origTotal.hbond
+                     << " | " << energyReport->origTotal.solv
+                     << " | " << energyReport->origTotal.total() << " |\n";
+        markdownFile << "| Mutated | " << energyReport->mutTotal.vdw
+                     << " | " << energyReport->mutTotal.elec
+                     << " | " << energyReport->mutTotal.hbond
+                     << " | " << energyReport->mutTotal.solv
+                     << " | " << energyReport->mutTotal.total() << " |\n";
+        markdownFile << std::showpos
+                     << "| **Delta (Mut - Ori)** | **" << energyReport->deltaTotal.vdw
+                     << "** | **" << energyReport->deltaTotal.elec
+                     << "** | **" << energyReport->deltaTotal.hbond
+                     << "** | **" << energyReport->deltaTotal.solv
+                     << "** | **" << energyReport->deltaTotal.total() << "** |\n"
+                     << std::noshowpos << "\n";
+
+        markdownFile << "- **Cutoff**: " << std::setprecision(1) << energyReport->cutoff
+                     << " A | **Spatial Pruning**: " << energyReport->evaluatedResiduePairs << "/"
+                     << energyReport->totalResiduePairs << " residue pairs evaluated ("
+                     << prunedPct << "% pruned) | **Runtime**: "
+                     << std::setprecision(2) << energyReport->elapsedMs << " ms\n";
+
+        if (energyReport->customAtomsLoaded > 0) {
+            markdownFile << "- **Custom Parameters**: loaded " << energyReport->customAtomsLoaded
+                         << " atom entries from `" << energyReport->customParamsPath << "`\n";
+        }
+
+        if (!energyReport->origUnparameterized.empty() || !energyReport->mutUnparameterized.empty()) {
+            std::set<std::string> allUnparam(energyReport->origUnparameterized.begin(),
+                                             energyReport->origUnparameterized.end());
+            allUnparam.insert(energyReport->mutUnparameterized.begin(),
+                              energyReport->mutUnparameterized.end());
+            markdownFile << "- **Non-Standard Residue Fallback Notice**: `";
+            bool first = true;
+            for (const auto& r : allUnparam) {
+                if (!first) markdownFile << "`, `";
+                markdownFile << r;
+                first = false;
+            }
+            markdownFile << "` used element-level LJ/EEF1 fallback with `charge = 0` and `hbond = None` "
+                            "to avoid fabricating unverified electrostatics. Provide GAFF2/RESP parameters via "
+                            "`--params <file>` (see `data/nonstandard_example.dat`) for accurate scoring.\n";
+        }
+        markdownFile << "\n";
+
+        if (!energyReport->mutatedSiteDeltas.empty()) {
+            markdownFile << "### Mutated Site Energy Changes\n\n";
+            markdownFile << "| Mutated Site | d_vdW | d_Elec | d_HBond | d_Solv | d_Total (P-NA) | Local NA d_vdW |\n";
+            markdownFile << "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |\n";
+            markdownFile << std::fixed << std::setprecision(2) << std::showpos;
+            for (const auto& s : energyReport->mutatedSiteDeltas) {
+                markdownFile << "| `" << s.label << "` | " << s.delta.vdw
+                             << " | " << s.delta.elec
+                             << " | " << s.delta.hbond
+                             << " | " << s.delta.solv
+                             << " | " << s.delta.total()
+                             << " | " << s.localNucVdwDelta << " |\n";
+            }
+            markdownFile << std::noshowpos << "\n";
+        }
+
+        if (!energyReport->topProteinResidues.empty()) {
+            markdownFile << "### Top Protein Residue Energy Contributions (|d_Total|)\n\n";
+            markdownFile << "| Protein Residue | d_vdW | d_Elec | d_HBond | d_Solv | d_Total |\n";
+            markdownFile << "| :--- | :---: | :---: | :---: | :---: | :---: |\n";
+            markdownFile << std::fixed << std::setprecision(2) << std::showpos;
+            for (const auto& r : energyReport->topProteinResidues) {
+                markdownFile << "| `" << r.label << "` | " << r.delta.vdw
+                             << " | " << r.delta.elec
+                             << " | " << r.delta.hbond
+                             << " | " << r.delta.solv
+                             << " | " << r.delta.total() << " |\n";
+            }
+            markdownFile << std::noshowpos << "\n";
+        }
+    }
+
     markdownFile << "## Non-Covalent Interaction Changes\n\n";
+    if (!plipAvailable) {
+        markdownFile << "_PLIP interaction analysis was skipped or did not complete. "
+                        "Install PLIP on `PATH` and rerun without `--no-plip` to include 6-class interaction diffs._\n";
+        markdownFile.close();
+        std::cout << "Report successfully written to " << markdownOutputPath << std::endl;
+        return;
+    }
+
     for (const auto& type : interactionTypes) {
         const auto& oriSet = ori.count(type) ? ori.at(type) : emptySet;
         const auto& mutSet = mut.count(type) ? mut.at(type) : emptySet;

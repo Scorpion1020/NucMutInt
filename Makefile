@@ -10,7 +10,7 @@ INCLUDES := -Isrc -Ithird_party/tinyxml2 -I$(EIGEN_INC)
 
 all: $(TARGET)
 
-$(TARGET): $(SRCS) src/PNI_Calculate.hpp
+$(TARGET): $(SRCS) src/Structure.hpp src/EnergyScorer.hpp src/PNI_Calculate.hpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(SRCS) -o $(TARGET)
 
 clean:
